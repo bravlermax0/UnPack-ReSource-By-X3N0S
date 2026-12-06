@@ -14,9 +14,18 @@ import glob
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+
+import binparse
+
+try:
+    import capstone
+    HAVE_CAPSTONE = True
+except ImportError:
+    HAVE_CAPSTONE = False
 
 MAGIC = {
     b"MZ": "PE (Windows exe/dll)",
@@ -197,19 +206,94 @@ def get_disassembly(binary, only_headers=False):
     return dis.stdout
 
 
+def _dedupe_imports(imports):
+    """Убирает версию-суффиксы: printf@GLIBC_2.2.5 -> printf, без дублей."""
+    bases = {i.split("@")[0] for i in imports}
+    out = []
+    for i in imports:
+        base = i.split("@")[0]
+        if i == base or base not in bases:
+            out.append(base)
+    return sorted(set(out))
+
+
+def _disassemble(data, off, size, addr):
+    """Дизассемблер через capstone, если он есть; иначе hex-дамп."""
+    chunk = data[off:off + size]
+    if not chunk:
+        return "(нет кода для показа)"
+    if HAVE_CAPSTONE:
+        md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+        lines = []
+        for insn in md.disasm(chunk, addr):
+            lines.append(f"{insn.address:x}:  {insn.mnemonic} {insn.op_str}")
+            if len(lines) >= 5000:
+                break
+        if lines:
+            return "\n".join(lines)
+    lines = [f"// библиотека capstone не установлена — показан hex-дамп кода.",
+             "// установи её для читаемого дизассемблера:  pip install capstone",
+             ""]
+    for i in range(0, min(len(chunk), 4096), 16):
+        row = chunk[i:i + 16]
+        hexpart = " ".join(f"{b:02x}" for b in row)
+        text = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
+        lines.append(f"{addr + i:08x}  {hexpart:<47}  |{text}|")
+    return "\n".join(lines)
+
+
 def analyze(binary):
-    """Возвращает словарь секций разбора (fallback-режим)."""
-    return {
+    """Возвращает словарь секций разбора. Полностью автономно: свой парсер PE/ELF."""
+    with open(binary, "rb") as f:
+        data = f.read()
+    info = file_info(binary)
+    result = {
         "format": detect_format(binary),
-        "functions": get_functions(binary),
-        "imports": get_imports(binary),
+        "functions": [],
+        "imports": [],
+        "exports": [],
         "strings": extract_strings(binary),
-        "sections": get_sections(binary),
+        "sections": [],
         "packer": detect_packer(binary),
-        "info": file_info(binary),
-        "disasm_headers": get_disassembly(binary, only_headers=True),
-        "disasm": get_disassembly(binary),
+        "info": info,
+        "disasm_headers": "",
+        "disasm": "",
+        "standalone": True,
     }
+    parsed = None
+    kind = binparse.sniff(data)
+    if kind == "PE":
+        try:
+            parsed = binparse.parse_pe(data)
+        except (ValueError, struct.error, OSError):
+            parsed = None
+    elif kind == "ELF":
+        try:
+            parsed = binparse.parse_elf(data)
+        except (ValueError, struct.error, OSError):
+            parsed = None
+    if parsed:
+        result["format"] = f"{parsed['format']}, {parsed['machine']}"
+        result["sections"] = parsed["sections"]
+        result["imports"] = _dedupe_imports(parsed["imports"])
+        result["exports"] = parsed.get("exports", [])
+        result["functions"] = parsed.get("functions", [])
+        code = parsed.get("code") or {}
+        if code.get("offset") is not None:
+            result["disasm"] = _disassemble(
+                data, code["offset"], code["size"], code["addr"]
+            )
+        return result
+
+    # свой парсер не справился (запакованный/нестандартный файл) — objdump, если есть
+    if shutil.which("objdump"):
+        result["standalone"] = False
+        result["functions"] = get_functions(binary)
+        result["imports"] = get_imports(binary)
+        result["sections"] = get_sections(binary)
+        result["disasm_headers"] = get_disassembly(binary, only_headers=True)
+        result["disasm"] = get_disassembly(binary)
+    return result
 
 
 def fallback_text(binary):
