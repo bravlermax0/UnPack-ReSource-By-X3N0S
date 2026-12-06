@@ -6,11 +6,37 @@
 """
 
 import os
+import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import unpack
+
+
+class AntiDebug:
+    """Защита собственной программы от отладчиков (Windows)."""
+
+    def __init__(self, on_detected):
+        self.on_detected = on_detected
+        self.active = sys.platform == "win32"
+        if self.active:
+            import ctypes
+            self.kernel32 = ctypes.windll.kernel32
+
+    def check(self):
+        """True, если отладчик не обнаружен."""
+        if not self.active:
+            return True
+        if self.kernel32.IsDebuggerPresent():
+            return False
+        import ctypes
+        handle = self.kernel32.GetCurrentProcess()
+        flag = ctypes.c_int(0)
+        if self.kernel32.CheckRemoteDebuggerPresent(handle, ctypes.byref(flag)):
+            if flag.value:
+                return False
+        return True
 
 
 class UnsrcApp(tk.Tk):
@@ -20,6 +46,11 @@ class UnsrcApp(tk.Tk):
         self.geometry("1000x680")
         self.binary = None
         self.result = None
+        self.anti_debug = AntiDebug(self._debugger_detected)
+        if not self.anti_debug.check():
+            self._debugger_detected()
+            return
+        self.after(5000, self._periodic_check)
 
         top = ttk.Frame(self, padding=8)
         top.pack(fill="x")
@@ -61,6 +92,24 @@ class UnsrcApp(tk.Tk):
         ttk.Button(bottom, text="Экспорт всего отчёта…", command=self.export_report).pack(side="left", padx=4)
         self.status = ttk.Label(bottom, text="Готов")
         self.status.pack(side="left", padx=16)
+
+    def _periodic_check(self):
+        if not self.anti_debug.check():
+            self._debugger_detected()
+            return
+        self.after(5000, self._periodic_check)
+
+    def _debugger_detected(self):
+        try:
+            messagebox.showerror(
+                "UnPack ReSource",
+                "Обнаружен отладчик. Программа защищена и будет закрыта.\n\n"
+                "A debugger was detected. The program is protected and will close.",
+            )
+        except Exception:
+            pass
+        self.destroy()
+        sys.exit(1)
 
     def open_file(self):
         path = filedialog.askopenfilename(
