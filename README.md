@@ -141,11 +141,3 @@ python unpack.py program.exe -o result.c
 The compiler permanently discards variable names and comments. Function names,
 structure, strings and logic are recoverable; a Debug build with a `.pdb` file
 next to it decompiles almost to the original source.
-
-## Legal / Законно
-
-Use only on your own binaries, with the owner's permission, or for malware
-analysis / interoperability. Cracking someone else's software is illegal.
-
-Только для своих программ, чужих — с разрешения владельца, анализа вирусов
-или совместимости. Взлом чужого софта — незаконен.
